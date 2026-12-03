@@ -1,0 +1,143 @@
+/* 3.10 UI: window banners, agreed-deal cards, stacked bid rows and the negotiate modal's
+   sticky action bar. Mobile-first: readable at 393px portrait and 851x393 landscape,
+   tap targets 44px+, no horizontal overflow. */
+
+/* Shared window banner — Market, Offers inbox, club-squad popup, negotiate modal. */
+.win-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 9px;
+  padding: 9px 12px;
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.win-banner b { font-size: 12px; }
+.win-banner small { opacity: 0.9; overflow-wrap: anywhere; }
+.win-banner.open { background: #e9f3de; color: #40622a; border: 1px solid #cbe2b3; }
+.win-banner.deadline { background: #fdeede; color: #8a5a22; border: 1px solid #efd3a8; }
+.win-banner.closed { background: #f5efdd; color: #77652e; border: 1px solid #e6dab4; }
+
+/* Handshake strip in the negotiate modal when a deal is already agreed. */
+.agreed-strip {
+  background: #e7f2e9;
+  border: 1px solid #bfe0c6;
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin: 10px 0;
+  color: #2f5d3a;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.agreed-strip small { display: block; margin-top: 3px; opacity: 0.9; }
+
+/* Persistent "Their answer" panel in the negotiate modal. */
+.their-answer {
+  background: #f4f6ef;
+  border: 1px solid #dfe5d2;
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin: 10px 0;
+  font-size: 12px;
+}
+.their-answer p { margin: 6px 0; }
+.their-answer button { display: block; width: 100%; min-height: 44px; margin: 8px 0 0; }
+
+/* Negotiate modal: the body scrolls inside itself; the actions stay pinned and reachable. */
+.help-modal.deal-modal {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: 90dvh;
+  padding: 0;
+  gap: 0;
+}
+.deal-modal .close-button { z-index: 2; }
+.deal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 26px 14px;
+}
+.deal-modal .win-banner { margin-right: 34px; }
+.deal-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 18px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: #fcfdf8;
+  border-top: 1px solid #dfe5d2;
+  border-radius: 0 0 9px 9px;
+  box-shadow: 0 -6px 14px #10241f0d;
+}
+.deal-actions .primary,
+.deal-actions .secondary { flex: 1 1 150px; min-height: 48px; margin: 0; width: auto; }
+.deal-actions .offer-why { flex: 1 1 100%; margin: 0 0 2px; }
+
+/* Offers inbox: stacked bid rows with big, full-width actions. */
+.bid-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid #e7ecd9;
+  max-width: 100%;
+}
+.bid-stack .bid-head { font-size: 12px; line-height: 1.55; margin: 0; overflow-wrap: anywhere; }
+.bid-stack .bid-head small { color: #8a9a78; font-size: 11px; }
+.bid-stack .bid-hint { color: #8a9a78; font-size: 11px; margin: 0; line-height: 1.4; }
+.bid-actions { display: flex; gap: 8px; }
+.bid-actions button { flex: 1 1 0; min-height: 46px; font-size: 11px; line-height: 1.25; margin: 0; padding: 6px 4px; }
+.bid-actions .secondary { flex: 1.5 1 0; }
+.bid-stack .counter-input { width: 100%; min-height: 44px; margin: 2px 0 0; box-sizing: border-box; }
+
+/* Agreed-deals card in the Offers inbox. */
+.agreed-card { border: 1px solid #cfe3c8; background: #f2f7ee; border-radius: 10px; padding: 2px 12px 10px; margin: 10px 0; }
+.agreed-card h4 { margin: 10px 0 2px; font-size: 12px; color: #4a6b37; }
+.agreed-card > small { display: block; font-size: 10.5px; color: #8a9a78; margin-top: 4px; }
+.agreed-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-top: 1px dashed #d8e2cf; font-size: 12px; }
+.agreed-row > span { min-width: 0; }
+.agreed-row small { display: block; color: #8a9a78; margin-top: 2px; }
+.agreed-row button { flex: 0 0 auto; min-height: 44px; margin: 0; }
+
+/* "✔ Agreed" caption and agreed-sale notes. */
+.agreed-inline { color: #2f7d43; font-weight: 600; }
+
+/* Market rows: price buttons with a caption underneath stay comfortably tappable. */
+.tm-row .secondary { min-height: 44px; }
+.tm-row .secondary small { display: block; font-size: 10px; line-height: 1.3; margin-top: 2px; font-weight: 600; }
+
+/* Agreed-sale note on a "Your transfer list" row. */
+.row-list span { min-width: 0; }
+.tl-note { display: block; font-size: 11px; line-height: 1.4; margin-top: 2px; overflow-wrap: anywhere; }
+
+/* Narrow phones: tighter modal padding so more of the form fits on screen. */
+@media (max-width: 480px) {
+  .deal-body { padding: 14px 16px 10px; }
+  .deal-actions { padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .deal-actions .primary,
+  .deal-actions .secondary { flex: 1 1 130px; }
+}
+
+/* Short landscape screens (851x393): everything trims down, the modal still scrolls inside. */
+@media (max-height: 500px) {
+  .win-banner { padding: 6px 10px; margin: 6px 0; }
+  .deal-body { padding: 12px 16px 8px; }
+  .deal-modal .win-banner { margin: 4px 30px 4px 0; }
+  .deal-actions { padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .deal-actions .primary,
+  .deal-actions .secondary { min-height: 44px; }
+}
+
+/* Every new transfer control keeps a 44px tap target. */
+.row-list button,
+.deal-modal .seg-row button,
+.deal-modal select,
+.deal-modal .deal-check {
+  min-height: 44px;
+}

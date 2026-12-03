@@ -1,4 +1,5 @@
 import { validInjuries } from './injuries.ts';
+import { validAgreed } from './agreed.ts';
 import { validSubs } from './subs.ts';
 import { validLineup } from './lineup.ts';
 import { validLoans } from './loans.ts';
@@ -255,7 +256,7 @@ export function decodeSave(raw: string): GameState | null {
       if (p.retrain !== undefined && (!['GK', 'DF', 'MF', 'FW'].includes(p.retrain?.to) || !Number.isFinite(p.retrain.progress))) delete p.retrain;
       if (p.sharp !== undefined && !Number.isFinite(p.sharp)) delete p.sharp;
     }
-    if (!validFacilities(s.facilities) || !validTrophies(s) || !validScouts(s) || !validStaff(s) || !validAgents(s) || !validLoans(s) || !validLineup(s) || !validSubs(s) || !validInjuries(s) || !validFinance(s) || !validRegens(s) || !validJobs(s)) return null;
+    if (!validFacilities(s.facilities) || !validTrophies(s) || !validScouts(s) || !validStaff(s) || !validAgents(s) || !validLoans(s) || !validAgreed(s) || !validLineup(s) || !validSubs(s) || !validInjuries(s) || !validFinance(s) || !validRegens(s) || !validJobs(s)) return null;
     if (!validWageBudget(s.wageBudget)) delete s.wageBudget;
     if (!validApproaches(s.approaches)) delete s.approaches;
     if (!validTickets(s.tickets)) delete s.tickets;

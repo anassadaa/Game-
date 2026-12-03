@@ -6,9 +6,10 @@ import {
   deadlineDay,
   searchMarket,
   toggleListed,
-  windowLabel,
   windowOpen,
 } from './game.ts';
+import { agreedFor, windowStatus, windowWeekText } from './agreed.ts';
+import './transfers.css';
 import { LEAGUES } from './world.ts';
 import { slotPeek } from './positions.ts';
 import { loansOut, toggleLoanListed } from './loans.ts';
@@ -33,15 +34,16 @@ export function TransferMarket({
   const clubName = (id: string) => (id === 'market' ? 'Free agent' : state.clubs.find((c) => c.id === id)?.short ?? id);
   const roster = state.players.filter((p) => p.clubId === state.clubId);
   const open = windowOpen(state);
+  const win = windowStatus(state);
   const set = (patch: Partial<MarketFilter>) => {
     setF({ ...f, ...patch });
     setLimit(15);
   };
   return (
     <section className="card tm">
-      <div className={`tm-window ${deadlineDay(state) ? 'deadline' : open ? 'open' : 'closed'}`}>
-        {deadlineDay(state) ? '⏰ ' : open ? '🟢 ' : '🔒 '}
-        {windowLabel(state)}
+      <div className={`win-banner ${win.deadline ? 'deadline' : win.open ? 'open' : 'closed'}`}>
+        <b>{win.title}</b>
+        <small>{win.sub}{!win.open ? ' · offers agreed now complete then' : ''}</small>
       </div>
       <div className="tm-block">
         <h3>Search players</h3>
@@ -125,7 +127,7 @@ export function TransferMarket({
             <input type="checkbox" checked={!!f.listedOnly} onChange={(e) => set({ listedOnly: e.target.checked })} /> Transfer-listed only
           </label>
         </div>
-        <p className="muted">{results.length} players found{!open ? ' · club players can only be bought when the window is open' : ''}</p>
+        <p className="muted">{results.length} players found · deals can be agreed with any club right now{!open ? ' — the move completes when the window opens' : ''}</p>
         <div className="tm-results">
           {results.slice(0, limit).map((p) => (
             <div className="tm-row" key={p.id}>
@@ -138,15 +140,16 @@ export function TransferMarket({
                 </small>
               </div>
               <b className="tm-ovr">{rangeText(abilityRange(state, p))}</b>
-              {(() => { const why = locked ? 'Not during a match' : p.clubId !== 'market' && !open ? 'Window closed' : ''; return (
-              <button
-                className={`secondary${why ? ' why' : ''}`}
-                disabled={!!why}
-                aria-label={why ? `${money(p.counter ?? askingPrice(p, state))}: ${why}` : undefined}
-                onClick={() => onNegotiate(p)}
-              >
-                {money(p.counter ?? askingPrice(p, state))}{why && <small>{why}</small>}
-              </button>); })()}
+              {(() => {
+                const ad = agreedFor(state, p.id);
+                const cap = ad ? '✔ Agreed' : locked ? 'Not during a match' : p.clubId !== 'market' && !open ? `Agree now · joins ${windowWeekText(state)}` : '';
+                return (
+                  <button className="secondary" disabled={locked} onClick={() => onNegotiate(p)}>
+                    {money(p.counter ?? askingPrice(p, state))}
+                    {cap && <small className={ad ? 'agreed-inline' : undefined}>{cap}</small>}
+                  </button>
+                );
+              })()}
             </div>
           ))}
         </div>
@@ -158,24 +161,28 @@ export function TransferMarket({
       </div>
       <div className="tm-block">
         <h3>Your transfer list</h3>
-        <p className="muted">List a player to attract bids while a window is open. Loan-listed reserves may be taken on loan for the season (the borrower pays a fee and his wages).</p>
+        <p className="muted">Listing attracts bids all year. Agree a sale any time — he keeps playing for you until the move goes through when the window opens. Loan-listed reserves may be taken on loan for the season (the borrower pays a fee and his wages).</p>
         <div className="row-list">
           {roster
             .filter((p) => !p.loan)
             .sort((a, b) => Number(!!b.listed) - Number(!!a.listed) || a.rating - b.rating)
-            .map((p) => (
-              <div key={p.id}>
-                <span>
-                  {p.position} <b>{p.name}</b> {p.rating} · {money(p.price)}
-                </span>
-                <button className={p.listed ? 'secondary' : 'text-button'} disabled={locked} title={locked ? 'Not during a match' : undefined} onClick={() => onUpdate(toggleListed(state, p.id))}>
-                  {p.listed ? '📋 Listed · unlist' : 'List for sale'}
-                </button>
-                <button className={p.loanListed ? 'secondary' : 'text-button'} disabled={locked || p.starting} onClick={() => onUpdate(toggleLoanListed(state, p.id))}>
-                  {p.loanListed ? '🔁 Loan-listed · unlist' : 'Loan list'}
-                </button>
-              </div>
-            ))}
+            .map((p) => {
+              const ad = agreedFor(state, p.id);
+              return (
+                <div key={p.id}>
+                  <span>
+                    {p.position} <b>{p.name}</b> {p.rating} · {money(p.price)}
+                    {ad && ad.kind === 'sell' && <small className="tl-note agreed-inline">Agreed sale to {state.clubs.find((c) => c.id === ad.clubId)?.short ?? ad.clubId} · {windowWeekText(state)}</small>}
+                  </span>
+                  <button className={p.listed ? 'secondary' : 'text-button'} disabled={locked} title={locked ? 'Not during a match' : undefined} onClick={() => onUpdate(toggleListed(state, p.id))}>
+                    {p.listed ? '📋 Listed · unlist' : 'List for sale'}
+                  </button>
+                  <button className={p.loanListed ? 'secondary' : 'text-button'} disabled={locked || p.starting} onClick={() => onUpdate(toggleLoanListed(state, p.id))}>
+                    {p.loanListed ? '🔁 Loan-listed · unlist' : 'Loan list'}
+                  </button>
+                </div>
+              );
+            })}
         </div>
       </div>
       {!!loansOut(state).length && (

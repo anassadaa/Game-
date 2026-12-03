@@ -16,6 +16,7 @@ export function toggleLoanListed(s: GameState, id: string): GameState {
 export function loansWeek(b: GameState) {
   if (!windowOpen(b)) return;
   for (const p of own(b).filter((x) => x.loanListed && !x.starting)) {
+    if ((b.agreed ?? []).some((d) => d.playerId === p.id || d.swapId === p.id)) continue; // 3.10: never loan out a player tied to an agreed deal
     if (own(b).length <= 14 || loansOut(b).length >= 10 || next(b) > 0.2) continue;
     const takers = b.clubs.filter((c) => c.id !== b.clubId && Math.abs(c.rating - p.rating) <= 10);
     if (!takers.length) continue;

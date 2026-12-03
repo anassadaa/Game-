@@ -1,5 +1,5 @@
 import { oneKeeper } from './cards.ts';
-import { LOCK_WEEKS, ROLE_RANK, loanStance, type LoanOffer, buyerStance, dealLocked, dealOf, nextRound, nowWeek, sellerStance, setDeal, termsStance, towards } from './negotiation.ts';
+import { LOCK_WEEKS, ROLE_RANK, loanStance, type LoanOffer, buyerStance, dealLocked, dealOf, nextRound, nowWeek, pruneDeals, sellerStance, setDeal, termsStance, towards, unlockStale } from './negotiation.ts';
 import { offerRenewal, renewalPlan, wageDemand } from './contracts.ts';
 import { aiInjuriesWeek, resetSquadRefs, squadClub, squadDelta } from './aisquads.ts';
 import { cornerConv } from './setpieces.ts';
@@ -59,6 +59,7 @@ import { spawnPotential, weeklyGrowth, reviewCeiling, prospectBoost, migratePote
 import { adjustPlan, clubPlan, philosophyOf, planLine, planMatch } from './aitactics.ts';
 import { aiSubs, kickOff, oppFatigue, restoreXI } from './subs.ts';
 import { agentsWeek, release, signFreeAgent, type AgentMsg } from './agents.ts';
+import { agreedFor, completeAgreedDeals, weeksToWindow, windowStatus, windowWeekText, type AgreedDeal } from './agreed.ts';
 import { coachBoost, dofDiscount, refreshStaffMarket, staffSeason, staffWeek } from './staff.ts';
 import type { Staff } from './staff.ts';
 import type { Scout, ScoutReport } from './scouts.ts';
@@ -289,6 +290,8 @@ export type GameState = {
   boardAsk?: import('./scoutrange.ts').BoardAsk;
   tacticSets?: import('./tacticsets.ts').TacticSet[];
   bids?: Bid[];
+  /** 3.10: deals agreed outside a window; they complete or lapse when it opens (agreed.ts). */
+  agreed?: AgreedDeal[];
   news?: string[];
   /** 2.6 charts: weekly income/wage snapshots and squad value history. */
   trend?: TrendPoint[];
@@ -547,6 +550,7 @@ export function migrate(s: GameState): GameState {
   s.instalments ??= [];
   [...s.players, ...s.market].forEach((p) => { ensureProfile(p); repairSlots(p); });
   s.bids ??= [];
+  s.agreed ??= []; // 3.10: old saves load fine without agreed deals
   s.news ??= [];
   if (!s.rivals) makeRivals(s);
   [...s.players, ...s.market, ...(s.rivals ?? []), ...(s.youth ?? [])].forEach((p) => Object.assign(p, migratePotential(p)));
@@ -683,6 +687,7 @@ export function newGame(
     lastStory: '',
     instalments: [],
     bids: [],
+    agreed: [],
     news: [],
     difficulty: isDifficulty(difficulty) ? difficulty : 'medium',
     results: [],
@@ -966,10 +971,18 @@ export function negotiate(s: GameState, id: string, o: Offer): [GameState, strin
   const roster = s.players.filter((x) => x.clubId === s.clubId);
   if (s.match || !p) return [s, 'That player is no longer available.'];
   const fromRival = p.clubId !== 'market';
-  // Free agents never cost a fee: wages only.
+  // Free agents never cost a fee: wages only — and free agents are signable in any week.
   if (!fromRival) return signFreeAgent(s, id, { wage: Math.round(o.wage), years: o.years, bonus: 0 });
-  if (fromRival && s.embargo) return [s, 'FFP embargo: you cannot sign players from clubs this season.'];
-  if (fromRival && !windowOpen(s)) return [s, 'The transfer window is closed. Free agents only until it reopens.'];
+  if (s.embargo) return [s, 'FFP embargo: you cannot sign players from clubs this season.'];
+  const already = agreedFor(s, id);
+  if (already) return [s, `A deal is already agreed for ${p.name} — it completes ${windowWeekText(s)}. Withdraw it first if you want to renegotiate.`];
+  if (!windowOpen(s) && (s.agreed ?? []).length >= 6) return [s, 'You already have six deals agreed. Withdraw one first.'];
+  if (o.swapId) {
+    const swap = roster.find((x) => x.id === o.swapId && !x.starting && !x.loan);
+    if (!swap) return [s, 'That swap player is no longer available.'];
+    if ((s.agreed ?? []).some((d) => d.playerId === o.swapId || d.swapId === o.swapId))
+      return [s, 'That swap player is part of an agreed deal. Withdraw it first.'];
+  }
   if (!(o.years >= 1 && o.years <= 5) || !Number.isFinite(o.fee) || o.fee < 0 || !Number.isFinite(o.wage))
     return [s, 'That offer is not valid.'];
   const blocked = investmentTransferBlock(s, s.clubId, o.fee, o.wage); if (blocked) return [s, blocked];
@@ -989,8 +1002,10 @@ export function negotiate(s: GameState, id: string, o: Offer): [GameState, strin
   const clause = fromRival ? releaseClause(t) : undefined;
   const triggered = clause !== undefined && o.fee >= clause;
   // 3.9: the selling club decides with its own stance; its counter is stored and only ever comes down.
-  const key = `buy:${t.id}`, st = sellerStance(b, t, seller, base, deadlineDay(b)), lockedFor = dealLocked(b, key);
+  const key = `buy:${t.id}`, st = sellerStance(b, t, seller, base, deadlineDay(b));
   let deal = dealOf(b, key);
+  if (deal?.lockUntil && deal.lockUntil <= nowWeek(b)) { deal = { rounds: 0, counter: deal.counter, feeAgreed: deal.feeAgreed }; setDeal(b, key, deal); }
+  const lockedFor = dealLocked(b, key);
   const feeOk = triggered || (deal?.feeAgreed !== undefined && value >= deal.feeAgreed) || value >= st.ask || (!lockedFor && deal?.counter !== undefined && value >= deal.counter);
   if (!feeOk) {
     if (lockedFor) return [b, `${seller?.short ?? 'They'} walked away from talks — back in ${lockedFor} week${lockedFor > 1 ? 's' : ''}, or pay the full £${st.ask}k.`];
@@ -1011,7 +1026,9 @@ export function negotiate(s: GameState, id: string, o: Offer): [GameState, strin
   if (!deal?.feeAgreed) { deal = { rounds: 0, feeAgreed: Math.min(value, deal?.counter ?? value) }; setDeal(b, key, deal); }
   const tkey = `terms:${t.id}`, best = roster.filter((x) => x.position === t.position).sort((x, y) => y.rating - x.rating);
   const wouldStart = best.filter((x) => x.starting).some((x) => x.rating < t.rating) || best.filter((x) => x.starting).length === 0;
-  const ts = termsStance(b, t, club(b), seller, wouldStart), tdeal = dealOf(b, tkey);
+  const ts = termsStance(b, t, club(b), seller, wouldStart);
+  let tdeal = dealOf(b, tkey);
+  if (tdeal?.lockUntil && tdeal.lockUntil <= nowWeek(b)) { tdeal = { rounds: 0, counter: tdeal.counter, feeAgreed: tdeal.feeAgreed }; setDeal(b, tkey, tdeal); }
   const wageOk = o.wage >= ts.ask || (tdeal?.counter !== undefined && !tdeal.lockUntil && o.wage >= tdeal.counter);
   if (!wageOk) {
     const tl = dealLocked(b, tkey);
@@ -1025,6 +1042,20 @@ export function negotiate(s: GameState, id: string, o: Offer): [GameState, strin
     return [b, `Fee agreed, but ${t.name} wants £${counter}k a week. ${left} round${left === 1 ? '' : 's'} left. (${ts.reasons.join(' · ')})`];
   }
   setDeal(b, key, undefined); setDeal(b, tkey, undefined);
+  delete t.counter;
+  if (!windowOpen(b)) {
+    // 3.10: window shut — the handshake is binding, the move itself completes when the window opens.
+    b.agreed = [...(b.agreed ?? []), { id: `ag-${b.season}-${b.week}-${t.id}`, kind: 'buy' as const, playerId: t.id, clubId: seller?.id ?? t.clubId, fee: o.fee, wage: Math.round(o.wage), years: o.years, instalments: !!o.instalments, ...(o.swapId ? { swapId: o.swapId } : {}), ...(sellOnPct ? { sellOn: sellOnPct } : {}), season: b.season, week: b.week }];
+    addNews(b, `🤝 Done deal in principle: ${t.name} to ${club(b).short} for £${o.fee}k — completes ${windowWeekText(b)}.`);
+    const w = weeksToWindow(b);
+    return [b, `Agreed with ${seller?.name ?? 'the club'} for ${t.name}, £${o.fee}k. He joins when the window opens (${windowWeekText(b)}, in ${w} week${w === 1 ? '' : 's'}).`];
+  }
+  executeSigning(b, t, o, seller, agent);
+  return [b, `${t.name} has signed!${triggered ? ' Release clause triggered.' : ''} Agent fee £${agent}k.${t.starting ? ' He goes straight into your XI.' : ''}`];
+}
+
+/** 3.10: the money-and-squad part of a completed signing, shared by in-window deals and agreed deals completing later. */
+export function executeSigning(b: GameState, t: Player, o: Offer, seller: Club | undefined, agent: number): void {
   t.clubId = b.clubId;
   t.starting = false;
   t.listed = false;
@@ -1033,24 +1064,26 @@ export function negotiate(s: GameState, id: string, o: Offer): [GameState, strin
   t.contract = o.years;
   delete t.counter;
   delete t.clause;
+  const sellOnPct = Math.min(30, Math.max(0, Math.round(o.sellOn ?? 0)));
   if (sellOnPct && seller) t.sellOn = { clubId: seller.id, pct: sellOnPct };
   ffpSpend(b, o.fee + agent);
   t.boughtAt = { s: b.season, w: b.week, paid: o.fee + agent };
   b.players.push(t);
-  b.market = b.market.filter((x) => x.id !== id);
-  b.rivals = (b.rivals ?? []).filter((x) => x.id !== id);
+  b.market = b.market.filter((x) => x.id !== t.id);
+  b.rivals = (b.rivals ?? []).filter((x) => x.id !== t.id);
   if (seller) addNews(b, `✍️ ${t.name} joins ${club(b).short} from ${seller.short} for £${o.fee}k.`);
+  const upfront = (o.instalments ? Math.round(o.fee * 0.4) : o.fee) + agent;
   sync(b, 'deals'); b.budget -= upfront; book(b, 'signings', upfront);
   const principal = o.instalments ? Math.round(o.fee * 0.4) : o.fee;
   investmentTransferPayment(b, seller?.id, 'sales', principal); investmentTransferPayment(b, b.clubId, 'signings', upfront, o.fee);
   if (o.instalments) b.instalments = [...(b.instalments ?? []), { name: t.name, amount: Math.ceil((o.fee - principal) / 6), weeks: 6, clubId: seller?.id, remaining: o.fee - principal }];
+  const swap = o.swapId ? b.players.find((x) => x.id === o.swapId && x.clubId === b.clubId && !x.starting && !x.loan) : undefined;
   if (swap) { b.players = b.players.filter((x) => x.id !== swap.id); if (seller) b.rivals.push({ ...swap, clubId: seller.id, starting: false }); }
   autoPlace(b, t.id);
   b.headlines = [
     `${t.name} signs a ${o.years}-year deal${swap ? ` with ${swap.name} going the other way` : ''}.`,
     ...b.headlines,
   ].slice(0, 6);
-  return [b, `${t.name} has signed!${triggered ? ' Release clause triggered.' : ''} Agent fee £${agent}k.${t.starting ? ' He goes straight into your XI.' : ''}`];
 }
 export function loanIn(s: GameState, id: string): GameState {
   const p = s.market.find((x) => x.id === id);
@@ -1072,7 +1105,8 @@ export function loanIn(s: GameState, id: string): GameState {
 export function loanOffer(s: GameState, id: string, o: LoanOffer): [GameState, string] {
   const p = s.market.find((x) => x.id === id);
   if (s.match || !p || !(o.wageShare >= 0 && o.wageShare <= 1) || !(o.role in ROLE_RANK)) return [s, 'That loan is not available.'];
-  const st = loanStance(s, p, club(s)), key = `loan:${id}`, deal = dealOf(s, key), lockedFor = dealLocked(s, key);
+  const st = loanStance(s, p, club(s)), key = `loan:${id}`;
+  const deal = unlockStale(s, key), lockedFor = dealLocked(s, key);
   const need = deal?.counter !== undefined ? deal.counter / 100 : st.needShare, why = `(${st.reasons.join(' · ')})`;
   const roleOk = ROLE_RANK[o.role] >= ROLE_RANK[st.needRole];
   if (!lockedFor && roleOk && o.wageShare >= need - 1e-9) {
@@ -1113,6 +1147,8 @@ export function sellPlayer(s: GameState, id: string, feeOverride?: number): Game
   const team = s.players.filter((p) => p.clubId === s.clubId);
   const p = team.find((p) => p.id === id && !p.starting && !p.loan);
   if (!p || team.length <= 14) return s;
+  // 3.10: never quick-sell a player (or a pending swap player) tied up in an agreed deal.
+  if ((s.agreed ?? []).some((d) => d.playerId === p.id || d.swapId === p.id)) return s;
   const b = copy(s);
   const fee = feeOverride ?? saleFee(s, p);
   // 3.2: book the sale explicitly (it used to fall into 'other' via the weekly sync).
@@ -1783,6 +1819,7 @@ export function advanceWeek(s: GameState): GameState {
     if (b.week % 3 === 0) refreshMarket(b);
     b.inbox = story(b);
   }
+  completeAgreedDeals(b); // 3.10: deals agreed in the shut-out complete (or lapse) the moment the window opens
   b.objective = weeklyObjective(b, isDerby(b, opponent(b).id));
   sync(b, 'running');
   weekNet(b, before);
@@ -1829,10 +1866,11 @@ export function keepKeepers(s: GameState) {
 export const windowOpen = (s: Pick<GameState, 'week'>) => s.week <= 3 || s.week === 9 || s.week === 10;
 export const deadlineDay = (s: Pick<GameState, 'week'>) => s.week === 3 || s.week === 10;
 export function windowLabel(s: Pick<GameState, 'week'>) {
-  const name = s.week <= 3 ? 'Summer window' : 'January window';
-  if (deadlineDay(s)) return `${name} deadline day! Closes after this match`;
-  if (windowOpen(s)) return `${name} open · closes in ${(s.week <= 3 ? 3 : 10) - s.week + 1} weeks`;
-  return s.week < 9 ? `Window closed · January window opens in ${9 - s.week} weeks` : `Window closed · summer window opens in ${18 - s.week} weeks`;
+  // 3.10: one copy of the truth — the same words as every window banner (windowStatus), plural-safe.
+  const st = windowStatus(s);
+  const name = s.week <= 3 ? 'Summer' : 'January';
+  if (st.open) return st.deadline ? `${name} window deadline day! Closes after this match` : `${name} window open · ${st.sub}`;
+  return `${st.title} · ${st.sub}`;
 }
 /** What the owning club wants. Free agents cost their price; rivals want a premium unless listed. */
 export function askingPrice(p: Player, s?: GameState) {
@@ -1887,7 +1925,7 @@ export function searchMarket(s: GameState, f: MarketFilter): Player[] {
   );
   return out;
 }
-function addNews(s: GameState, line: string) {
+export function addNews(s: GameState, line: string) {
   s.news = [`W${s.week + 1}: ${line}`, ...(s.news ?? [])].slice(0, 25);
 }
 export function toggleListed(s: GameState, id: string): GameState {
@@ -1908,9 +1946,25 @@ export function acceptBid(s: GameState, bidId: string): [GameState, string] {
   if (team.length <= 14) return [s, 'You need at least 14 players. Sign a replacement first.'];
   const blocked = investmentTransferBlock(s, bid.clubId, bid.fee, p.wage); if (blocked) return [s, blocked];
   if (!s.clubs.some(c => c.id === bid.clubId)) return [s, 'The buying club is unavailable.'];
+  if (agreedFor(s, p.id)) return [s, `${p.name} already has an agreed deal. Withdraw it first.`];
+  if ((s.agreed ?? []).some((d) => d.swapId === p.id)) return [s, `${p.name} is part of an agreed swap. Withdraw that deal first.`];
   const b = copy(s),
     t = b.players.find((x) => x.id === p.id)!,
     buyer = b.clubs.find((c) => c.id === bid.clubId)!;
+  if (!windowOpen(b)) {
+    // 3.10: window shut — shake hands now; he stays in the squad and the move completes when the window opens.
+    if ((b.agreed ?? []).length >= 6) return [s, 'You already have six deals agreed. Withdraw one first.'];
+    b.bids = (b.bids ?? []).filter((x) => x.playerId !== t.id);
+    b.agreed = [...(b.agreed ?? []), { id: `ag-${b.season}-${b.week}-sell-${t.id}`, kind: 'sell' as const, playerId: t.id, clubId: buyer.id, fee: bid.fee, season: b.season, week: b.week }];
+    addNews(b, `🤝 Handshake agreed: ${t.name} to ${buyer.short} for £${bid.fee}k — completes ${windowWeekText(b)}.`);
+    return [b, `Agreed: ${t.name} to ${buyer.name} for £${bid.fee}k. Completes when the window opens (${windowWeekText(b)}).`];
+  }
+  executeSale(b, t, buyer, bid.fee);
+  return [b, `${t.name} sold to ${buyer.name} for £${bid.fee}k.`];
+}
+
+/** 3.10: the money-and-squad side of a completed sale, shared by in-window acceptances and agreed sales completing later. */
+export function executeSale(b: GameState, t: Player, buyer: Club, fee: number) {
   b.players = b.players.filter((x) => x.id !== t.id);
   if (t.rating >= club(b).rating + 4 || (t.goals ?? 0) >= 8) fanNote(b, `Sold fan favourite ${t.name}`, -10);
   if (t.starting) {
@@ -1923,15 +1977,14 @@ export function acceptBid(s: GameState, bidId: string): [GameState, string] {
   Object.assign(t, { clubId: buyer.id, starting: false, listed: false, goals: 0, assists: 0 });
   b.rivals = [...(b.rivals ?? []), t];
   const former = t.sellOn?.clubId;
-  sync(b, 'deals'); const received = saleIncome(b, t, bid.fee);
-  investmentTransferPayment(b, former, 'sales', bid.fee - received); b.budget += received; book(b, 'sales', received);
-  investmentTransferPayment(b, buyer.id, 'signings', bid.fee);
+  sync(b, 'deals'); const received = saleIncome(b, t, fee);
+  investmentTransferPayment(b, former, 'sales', fee - received); b.budget += received; book(b, 'sales', received);
+  investmentTransferPayment(b, buyer.id, 'signings', fee);
   delete t.clause;
   if (t.age <= 23) b.sellOns = [...(b.sellOns ?? []), { playerId: t.id, name: t.name, pct: 15 }].slice(-20);
   b.bids = (b.bids ?? []).filter((x) => x.playerId !== t.id);
-  addNews(b, `💰 ${t.name} leaves ${club(b).short} for ${buyer.short} (£${bid.fee}k).`);
-  b.headlines = [`${t.name} sold to ${buyer.name} for £${bid.fee}k.`, ...b.headlines].slice(0, 6);
-  return [b, `${t.name} sold to ${buyer.name} for £${bid.fee}k.`];
+  addNews(b, `💰 ${t.name} leaves ${club(b).short} for ${buyer.short} (£${fee}k).`);
+  b.headlines = [`${t.name} sold to ${buyer.name} for £${fee}k.`, ...b.headlines].slice(0, 6);
 }
 export function rejectBid(s: GameState, bidId: string): GameState {
   const bid = s.bids?.find((x) => x.id === bidId);
@@ -1964,13 +2017,30 @@ export function counterBid(s: GameState, bidId: string, ask: number): [GameState
 function transferWeek(b: GameState) {
   b.bids = [];
   const rivals = (b.rivals ??= []);
-  if (!windowOpen(b)) return;
+  // 3.10: nobody tied to an agreed deal (target, sale or pending swap) is bid for, sold or traded behind the handshake.
+  const agreedIds = new Set((b.agreed ?? []).flatMap((d) => [d.playerId, ...(d.swapId ? [d.swapId] : [])]));
+  if (!windowOpen(b)) {
+    // 3.10: the window is shut, but listed players still attract bids — sales are agreed now and complete when it opens.
+    for (const p of b.players.filter((x) => x.clubId === b.clubId && !x.loan && x.listed)) {
+      if (b.bids.length >= 2) break;
+      if (agreedIds.has(p.id) || next(b) >= 0.25) continue;
+      const buyers = b.clubs.filter((c) => c.id !== b.clubId && c.rating >= p.rating - 12);
+      if (!buyers.length) continue;
+      const buyer = pick(b, buyers);
+      const fee = Math.round(p.price * (0.7 + next(b) * 0.3));
+      b.bids.push({ id: `bid-${b.season}-${b.week}-${p.id}`, playerId: p.id, clubId: buyer.id, fee });
+    }
+    if (b.bids.length) addNews(b, `📨 ${b.bids.length} bid${b.bids.length > 1 ? 's' : ''} received for your listed players.`);
+    pruneDeals(b);
+    return;
+  }
   const dd = deadlineDay(b) ? 1.7 : 1;
   const ours = club(b);
   // Incoming bids for our players
   const own = b.players.filter((p) => p.clubId === b.clubId && !p.loan);
   for (const p of own) {
     if (b.bids.length >= 4) break;
+    if (agreedIds.has(p.id)) continue;
     const chance = p.listed ? 0.45 : p.rating >= ours.rating + 4 ? 0.1 : 0.02; // even through the window, no deadline pile-up
     if (next(b) >= chance) continue;
     const buyers = b.clubs.filter((c) => c.id !== b.clubId && c.rating >= p.rating - 12);
@@ -1981,6 +2051,7 @@ function transferWeek(b: GameState) {
   }
   // Release clauses on our players can be triggered by richer clubs
   for (const p of b.players.filter((x) => x.clubId === b.clubId && x.clause && !x.loan)) {
+    if (agreedIds.has(p.id)) continue;
     if (b.players.filter((x) => x.clubId === b.clubId).length <= 14) break;
     if (p.clause! > p.price * 1.6 || next(b) >= 0.06) continue;
     const buyer = pick(b, b.clubs.filter((c) => c.id !== b.clubId));
@@ -1994,6 +2065,7 @@ function transferWeek(b: GameState) {
   const moves = int(b, 0, deadlineDay(b) ? 3 : 1);
   for (let k = 0; k < moves; k++) {
     const p = pick(b, rivals);
+    if (agreedIds.has(p.id)) continue; // never trade a player who has already shaken hands with us
     const from = b.clubs.find((c) => c.id === p.clubId)!;
     if (rivals.filter((x) => x.clubId === from.id).length <= 13) continue;
     const to = pick(b, b.clubs.filter((c) => c.id !== b.clubId && c.id !== from.id));
@@ -2017,6 +2089,7 @@ function transferWeek(b: GameState) {
     if (squad.length > 17) squad.sort((x, y) => x.rating - y.rating)[0]!.listed = true;
   }
   if (deadlineDay(b)) addNews(b, '⏰ Deadline day! The window shuts after this week.');
+  pruneDeals(b);
 }
 function rollRivals(b: GameState) {
   const rivals = b.rivals ?? [];
@@ -2182,6 +2255,7 @@ export function takeJob(s: GameState, clubId: string): GameState {
   b.players.forEach((p) => (p.clubId = clubId));
   if (!b.investments) b.instalments = [];
   b.bids = [];
+  b.agreed = []; // 3.10: handshakes died with the old job — never complete a deal into your new club
   b.offers = [];
   b.trust = 60;
   b.fans = clamp(b.fans - 5);

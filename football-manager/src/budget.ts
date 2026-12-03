@@ -63,14 +63,16 @@ export const wageRoom = (s: GameState) => wageLimit(s) - wageBill(s);
 export const salaryList = (s: GameState) =>
   ours(s).map((p) => ({ id: p.id, name: p.name, position: p.position, wage: p.wage || 0, years: p.contract ?? 0 })).sort((a, b) => b.wage - a.wage);
 /** Why an offer for p at this fee can't be submitted, or null if it can. */
-export function offerBlock(s: GameState, p: Player, fee: number, instalments = false): string | null {
+export function offerBlock(s: GameState, p: Player, fee: number, instalments = false, swapId?: string): string | null {
   if (s.match) return 'Not during a match';
   const rival = p.clubId !== 'market';
-  if (ours(s).length >= 25) return 'Squad full (25)';
+  if ((s.agreed ?? []).some((d) => d.playerId === p.id)) return 'Deal already agreed';
+  if (rival && !windowOpen(s) && (s.agreed ?? []).length >= 6) return 'Six deals already agreed — withdraw one first';
+  if (ours(s).length - (swapId ? 1 : 0) >= 25) return 'Squad full (25)';
   const ownerLimit = investmentTransferBlock(s, s.clubId, rival ? fee : 0, p.wage); if (ownerLimit) return ownerLimit;
   if (!rival) return null;
   if (s.embargo) return 'FFP embargo this season';
-  if (!windowOpen(s)) return 'Window closed';
+  // 3.10: a closed window no longer blocks — offers are agreed now and complete when the window opens.
   const upfront = (instalments ? Math.round(fee * 0.4) : fee) + Math.round(agentFee(p, fee) * dofDiscount(s));
   if (s.budget < upfront) return `Over budget by £${upfront - s.budget}k`;
   return null;

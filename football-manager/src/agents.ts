@@ -18,6 +18,19 @@ const age = (s: GameState, m: AgentMsg) => (s.season - m.season) * 40 + s.week -
 export const findPlayer = (s: GameState, id: string): Player | undefined =>
   s.market.find((p) => p.id === id) ?? s.rivals?.find((p) => p.id === id);
 
+/** The inbox's live offers — pitches still actionable and bids for players still in the squad.
+ *  One predicate shared by the inbox list and the unread badge, so the two can never disagree. */
+export function activeOffers(s: GameState): { msgs: AgentMsg[]; bids: NonNullable<GameState['bids']> } {
+  const weeksLeft = (m: { week: number; season: number }) => 3 - ((s.season - m.season) * 18 + s.week - m.week);
+  const msgs = agentMsgs(s).filter((m) => {
+    const p = findPlayer(s, m.playerId);
+    if (!p || weeksLeft(m) <= 0) return false; // expired pitches are never actionable
+    return m.kind === 'free' ? p.clubId === 'market' : p.clubId !== s.clubId; // or he has joined us / is no longer available
+  });
+  const bids = (s.bids ?? []).filter((b) => s.players.find((x) => x.id === b.playerId));
+  return { msgs, bids };
+}
+
 export function agentText(s: GameState, m: AgentMsg) {
   const p = findPlayer(s, m.playerId);
   if (!p) return 'This player is no longer available.';

@@ -114,6 +114,10 @@ import { Highlights } from './Highlights.tsx';
 import { injuryName } from './injuries.ts';
 import { MedicalNews, MedicalPanel } from './Medical.tsx';
 import { simToEnd, avgRating } from './highlights.ts';
+import { NextStep } from './NextStep.tsx';
+import type { StepId } from './nextstep.ts';
+import { judgeObjective, objectiveText } from './objectives.ts';
+import { dramaLine, liveMood, momentCard } from './narrate.ts';
 import { DeepTacticsPanel } from './TacticsPanel.tsx';
 import { FORMATIONS } from './tactics.ts';
 import { CupPanel } from './Cup.tsx';
@@ -245,7 +249,7 @@ function Table({ state, full = false, division, onClub }: { state: GameState; fu
                 <th>W</th>
                 <th>D</th>
                 <th>L</th>
-                <th>GD</th>
+                <th title="Goal difference: goals scored minus goals conceded">GD</th>
                 <th className="th-form">FORM</th>
               </>
             )}
@@ -397,7 +401,7 @@ function PlayerCard({
       </div>
       <div className="rating">
         <b>{player.rating}</b>
-        <small>OVR</small>
+        <small title="Overall rating">OVR</small>
       </div>
       <div className="player-actions">
         {onAssign ? (
@@ -719,6 +723,19 @@ export default function App() {
       : state.match.minute === 45
         ? 'Start second half'
         : `Play next 15 minutes`;
+  const stepAction = (id: StepId) => {
+    if (id === 'kickoff' || id === 'simulate' || id === 'half' || id === 'passage' || id === 'continue') { matchAction(); return; }
+    if (id === 'press') { document.getElementById('pre-press')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    if (id === 'story') { document.getElementById('desk-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    const n = { ...subs, transfers: 'offers' };
+    setSubs(n);
+    localStorage.setItem('touchline-subtabs', JSON.stringify(n));
+    setTab('transfers');
+  };
+  const matchDerby = !!state.match && isDerby(state, state.match.opponentId);
+  const matchMood = state.match ? liveMood(state, matchDerby) : null;
+  const matchDrama = state.match ? dramaLine(state, team.short, opp.short, matchDerby) : '';
+  const matchMoment = momentCard(state);
   const TacticChoice = ({
     label,
     value,
@@ -875,7 +892,7 @@ export default function App() {
                 </div>
                 <div className="xg-row">
                   <span>{state.match.xgUs.toFixed(2)}</span>
-                  <small>EXPECTED GOALS</small>
+                  <small title="How many goals each side’s chances are worth.">LIKELY GOALS</small>
                   <span>{state.match.xgThem.toFixed(2)}</span>
                 </div>
                 {state.match.complete ? (
@@ -896,6 +913,17 @@ export default function App() {
                         )
                         .join(' · ') || 'No goals'}
                     </p>
+                    {(() => {
+                      const m = state.match;
+                      const v = m ? judgeObjective(state, m) : null;
+                      const t = v ? objectiveText(v.id) : null;
+                      if (!v || !t) return null;
+                      return (
+                        <p className={`ft-goal ${v.ok ? 'ok' : 'missed'}`}>
+                          🎯 Weekly goal — {t.title.toLowerCase()}: {v.ok ? `done! ${t.reward} settles when you continue.` : 'just missed. A fresh goal arrives next week.'}
+                        </p>
+                      );
+                    })()}
                     <div className="ft-ratings">
                       {roster
                         .filter((p) => state.match!.ratings?.[p.id] !== undefined)
@@ -972,6 +1000,18 @@ export default function App() {
                     eyebrow="THE MATCH STORY"
                     title="From the press box"
                   />
+                  {matchMood && (
+                    <div className={`drama-line${matchMood.level >= 70 ? ' hot' : ''}`} role="status">
+                      <span className="drama-mood">{matchMood.label} · {state.match!.minute}′</span>
+                      <p>{matchDrama}</p>
+                    </div>
+                  )}
+                  {matchMoment && (
+                    <div className={`key-moment ${matchMoment.side}`}>
+                      <span>⚡ KEY MOMENT</span>
+                      <p><b>{matchMoment.minute}′</b> {matchMoment.text}</p>
+                    </div>
+                  )}
                   <div className="timeline" aria-live="polite">
                     {[...state.match.timeline].reverse().map((e, i) => (
                       <div
@@ -997,6 +1037,7 @@ export default function App() {
             <>
               {tab === 'home' && (
                 <>
+                  <NextStep state={state} onAction={stepAction} />
                   <div className="overview-grid">
                     <section className="fixture-hero">
                       <div className="fixture-top">
@@ -1028,9 +1069,7 @@ export default function App() {
                         <span>
                           <Target size={14} /> Opponent: {opp.style} football
                         </span>
-                        <button className="primary" onClick={matchAction}>
-                          {isManagerMode(state) ? 'Go to matchday' : 'Simulate matchday'} <ArrowRight size={17} />
-                        </button>
+                        <small className="hero-note">Kick off from the card above — it always shows your next step.</small>
                       </div>
                       <div className="hero-lines" aria-hidden="true" />
                     </section>
@@ -1071,7 +1110,9 @@ export default function App() {
                       </p>
                     </section>
                   </div>
-                  <PrePressCard state={state} onUpdate={update} />
+                  <div id="pre-press" className="press-slot">
+                    <PrePressCard state={state} onUpdate={update} />
+                  </div>
                   <CareerCard state={state} />
                   <div className="metrics">
                     <div>
@@ -1120,7 +1161,7 @@ export default function App() {
                     </div>
                   </div>
                   <div className="content-columns">
-                    <section className="card inbox">
+                    <section className="card inbox" id="desk-card">
                       <SectionTitle
                         eyebrow="A MANAGER’S WORK IS NEVER DONE"
                         title="On your desk"

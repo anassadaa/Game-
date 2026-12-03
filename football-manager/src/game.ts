@@ -27,7 +27,8 @@ import { commercialWeekly, paySponsor, settleSponsor, sponsorSeasonTurn } from '
 import { checkAchievements, noteMatch, seasonRecords } from './records.ts';
 import { induct } from './hof.ts';
 import { fanEffects, fanNote, fanWeek } from './fans.ts';
-import { noteDerby } from './derby.ts';
+import { isDerby, noteDerby } from './derby.ts';
+import { judgeObjective, validObjective, weeklyObjective } from './objectives.ts';
 import { judgeScenario } from './scenario.ts';
 import { managerWeek, voteRisk } from './managers.ts';
 import { delegateSelect, delegateWeek, delegated } from './delegate.ts';
@@ -343,6 +344,8 @@ export type GameState = {
   fanLog?: import('./fans.ts').FanLog;
   derby?: import('./derby.ts').DerbyLog;
   prePress?: { season: number; week: number; tone: number };
+  /** 4.0: this week's team objective, judged and paid at full time (objectives.ts). */
+  objective?: import('./objectives.ts').Objective;
   scenario?: import('./scenario.ts').Scenario;
   meeting?: import('./meeting.ts').Meeting;
   mode?: 'manager' | 'director' | 'chairman' | 'owner';
@@ -548,6 +551,13 @@ export function migrate(s: GameState): GameState {
   if (!s.rivals) makeRivals(s);
   [...s.players, ...s.market, ...(s.rivals ?? []), ...(s.youth ?? [])].forEach((p) => Object.assign(p, migratePotential(p)));
   s.board ??= boardTarget(s);
+  // 4.0: old saves get this week's goal; a damaged or stale one is replaced, never fatal.
+  const obj = s.objective;
+  if (!validObjective(obj) || obj.season !== s.season || obj.week !== s.week) {
+    let derby = false;
+    try { derby = isDerby(s, opponent(s).id); } catch { /* half-built saves: fall back to a normal goal */ }
+    s.objective = weeklyObjective(s, derby);
+  }
   migrateTrust(s);
   migratePay(s);
   s.offers ??= [];
@@ -685,6 +695,7 @@ export function newGame(
   s.inbox = story(s);
   makeRivals(s);
   s.board = boardTarget(s);
+  s.objective = weeklyObjective(s, isDerby(s, opponent(s).id)); // week 0 gets a goal too
   s.offers = [];
   s.sacked = false;
   s.reputation = startRep == null ? clamp(stature(me) - 5) : clamp(startRep);
@@ -1731,6 +1742,18 @@ export function advanceWeek(s: GameState): GameState {
     `Matchday income £${income}k · wages £${wages}k`,
     ...b.headlines,
   ].slice(0, 6);
+  // 4.0: judge and pay this week's objective against the result, then mark it claimed.
+  const goal = judgeObjective(b, m);
+  if (goal) {
+    if (goal.ok) {
+      if (goal.cash) { b.budget += goal.cash; book(b, 'prize', goal.cash); }
+      if (goal.trust) b.trust = clamp(b.trust + goal.trust);
+      if (goal.fans) b.fans = clamp(b.fans + goal.fans);
+      if (goal.morale) b.players.filter((p) => p.clubId === b.clubId).forEach((p) => (p.morale = clamp(p.morale + goal.morale)));
+    }
+    b.objective = { ...b.objective!, ok: goal.ok, claimed: true };
+    b.headlines = [goal.headline, ...b.headlines].slice(0, 6);
+  }
   b.week++;
   restoreXI(b);
   b.match = null;
@@ -1760,6 +1783,7 @@ export function advanceWeek(s: GameState): GameState {
     if (b.week % 3 === 0) refreshMarket(b);
     b.inbox = story(b);
   }
+  b.objective = weeklyObjective(b, isDerby(b, opponent(b).id));
   sync(b, 'running');
   weekNet(b, before);
   if (b.week % 4 === 0) refreshWageBudget(b);

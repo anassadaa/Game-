@@ -1,4 +1,5 @@
 import type { GameState, Match, Player } from './game.ts';
+import { dramaLine as liveDrama, keyMoment as liveMoment, tension as liveTension, type KeyMoment, type Tension } from './tension.ts';
 
 /** Readable match: deterministic (hash-based) narration and stats, so the engine's RNG stream is untouched. */
 export type MatchStats = { shots: [number, number]; on: [number, number]; fouls: [number, number]; poss: number; segs: number; possSum: number };
@@ -75,4 +76,20 @@ export function segmentStats(s: GameState, chanceUs: number, chanceThem: number)
 export function shotStat(m: Match, us: boolean, on: boolean) {
   const st = stats(m), i = us ? 0 : 1;
   st.shots[i]++; if (on) st.on[i]++;
+}
+
+/** 4.0: live mood for the press box. Computed on demand, never stored — the engine's
+ *  RNG stream and match.timeline are untouched, and mid-match saves stay exactly as they were. */
+export function liveMood(s: GameState, derby: boolean): Tension | null {
+  return s.match ? liveTension(s.match, s.fans, derby) : null;
+}
+
+/** The tension-aware commentary line for the current passage. */
+export function dramaLine(s: GameState, usShort: string, themShort: string, derby: boolean): string {
+  return s.match ? liveDrama(s.match, s.fans, derby, usShort, themShort) : '';
+}
+
+/** The freshest goal of the current passage, as a key-moment card (null once full-time). */
+export function momentCard(s: GameState): KeyMoment | null {
+  return s.match && !s.match.complete ? liveMoment(s.match) : null;
 }

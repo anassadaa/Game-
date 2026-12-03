@@ -15,6 +15,7 @@ import { validHof } from './hof.ts';
 import { validFanLog } from './fans.ts';
 import { validDerby } from './derby.ts';
 import { validPrePress } from './prepress.ts';
+import { validObjective } from './objectives.ts';
 import { validScenario } from './scenario.ts';
 import { validMeeting } from './meeting.ts';
 import { validHired } from './managers.ts';
@@ -264,6 +265,7 @@ export function decodeSave(raw: string): GameState | null {
     if (!validFanLog(s)) delete s.fanLog;
     if (!validDerby(s)) delete s.derby;
     if (!validPrePress(s)) delete s.prePress;
+    if (!validObjective(s.objective)) delete s.objective;
     if (!validScenario(s)) delete s.scenario;
     if (!validMeeting(s)) delete s.meeting;
     if (!validHired(s)) delete s.hiredManager;

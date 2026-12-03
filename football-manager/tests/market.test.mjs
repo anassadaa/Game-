@@ -23,9 +23,13 @@ test('buy from a rival club during the window', () => {
   assert.ok(!b.rivals.some((p) => p.id === t.id));
   assert.ok(b.news.length >= 1);
   assert.ok(decodeSave(encodeSave(b)));
-  s.week = 5;
+  s.week = 5; // window shut: the same offer now agrees the deal instead of hitting a wall
+  s.wageBudget = { limit: 5000, season: s.season, week: s.week, grace: 5000, graceSeason: s.season };
   assert.equal(windowOpen(s), false);
-  assert.match(negotiate(s, t.id, { fee: 9999, wage: 99, years: 3 })[1], /closed/);
+  const [c, shutMsg] = negotiate(s, t.id, { fee: 9999, wage: 99, years: 3 });
+  assert.match(shutMsg, /Agreed/);
+  assert.equal(c.agreed.length, 1);
+  assert.ok(!c.players.some((p) => p.id === t.id), 'nothing moves while the window is shut');
 });
 
 test('listed players attract bids which can be accepted; seasons keep rivals full', () => {

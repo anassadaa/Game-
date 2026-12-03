@@ -5,7 +5,10 @@ import { cashLabel } from './BudgetLine.tsx';
 import { windowOpen } from './game';
 import { slotPeek } from './positions';
 import { isProtected, PROTECTED_BADGE } from './protect';
-import { clubSquad, offerBlocked, WINDOW_MSG } from './clubSquad';
+import { clubSquad, offerBlocked } from './clubSquad';
+import { activeOffers } from './agents.ts';
+import { agreedFor, dealView, weeksToWindow, windowStatus, withdrawAgreed, windowWeekText } from './agreed.ts';
+import './transfers.css';
 import { TacticSets } from './TacticSets.tsx';
 import { abilityRange, rangeText } from './scoutrange.ts';
 import { EXT_LABEL, FOOT_LABEL, ext, footOf, slotOf } from './positions.ts';
@@ -202,13 +205,19 @@ function ClubSquadModal({ state, clubId, onClose, onOffer }: { state: GameState;
   const c = state.clubs.find((x) => x.id === clubId); const [pick, setPick] = useState<string | null>(null);
   if (!c) return null;
   const squad = clubSquad(state, clubId), mine = clubId === state.clubId;
+  const win = windowStatus(state);
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <section className="help-modal club-squad" role="dialog" aria-label={`${c.name} squad`} onClick={(e) => e.stopPropagation()}>
         <button className="close-button" aria-label="Close" onClick={onClose}><X /></button>
         <span className="eyebrow">SQUAD · {squad.length} PLAYERS</span>
         <h2><Crest team={c} small /> {c.name}</h2>
-        {!mine && !windowOpen(state) && <p className="muted small">{WINDOW_MSG}</p>}
+        {!mine && (
+          <div className={`win-banner ${win.deadline ? 'deadline' : win.open ? 'open' : 'closed'}`}>
+            <b>{win.title}</b>
+            <small>{win.open ? win.sub : `${win.sub} — offers agreed now complete then.`}</small>
+          </div>
+        )}
         <ul className="squad-list">
           {squad.map((p) => {
             const why = offerBlocked(state, p), open = pick === p.id;
@@ -526,9 +535,12 @@ export default function App() {
     swapId: string;
     sellOn?: number;
   } | null>(null);
+  /** The other side's last reply, kept in the modal so it outlives the toast. */
+  const [answer, setAnswer] = useState<{ id: string; text: string } | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const container = useRef<HTMLElement>(null);
-  const offerIds = state ? [...(state.bids ?? []).map((b) => b.id), ...(state.agentMsgs ?? []).map((m) => m.id)] : [];
+  const active = state ? activeOffers(state) : null;
+  const offerIds = active ? [...active.bids.map((b) => b.id), ...active.msgs.map((m) => m.id)] : [];
   const unread = offerIds.filter((x) => !seenOffers.includes(x)).length;
   useEffect(() => {
     if (tab === 'transfers' && unread) setSeenOffers(offerIds);
@@ -1597,12 +1609,14 @@ export default function App() {
                             player={p}
                             locked={locked || roster.length <= 14}
                             sellFee={saleFee(state, p)}
-                            onSell={() =>
-                              update(
-                                sellPlayer(state, p.id),
-                                `${p.name} has left the club.`,
-                              )
-                            }
+                            onSell={() => {
+                              const inDeal = (state.agreed ?? []).some((d) => d.playerId === p.id || d.swapId === p.id);
+                              if (inDeal) { setToast(`${p.name} is part of an agreed deal. Withdraw it from Transfers → Offers first.`); return; }
+                              if (!windowOpen(state)) { setToast('Sales complete when the window opens. List him for sale to attract bids now.'); return; }
+                              const n = sellPlayer(state, p.id);
+                              if (n === state) { setToast(`${p.name} can't be sold right now.`); return; }
+                              update(n, `${p.name} has left the club.`);
+                            }}
                           />
                         ))}
                     </div>
@@ -1927,57 +1941,126 @@ export default function App() {
         const t = state.market.find((p) => p.id === deal.id) ?? state.rivals?.find((p) => p.id === deal.id);
         if (!t) return null;
         const ask = askingPrice(t, state);
+        const free = t.clubId === 'market';
+        const win = windowStatus(state), open = windowOpen(state);
+        const weeks = weeksToWindow(state);
+        const agreed = agreedFor(state, t.id);
+        const view = dealView(state, t.id);
+        const clause = releaseClause(t);
+        const unlock = clause ? Math.min(ask, clause) : ask;
+        const feeLocked = view.feeLocked > 0;
+        const wageLocked = view.termsLocked > 0 && deal.wage < (view.termsAsk ?? 0);
+        const feeWalked = feeLocked && deal.fee < unlock;
+        const walked = !free && (feeWalked || wageLocked);
+        const lastAnswer = answer && answer.id === deal.id ? answer.text : '';
+        const sellerName = free ? 'Free agent' : (state.clubs.find((c) => c.id === t.clubId)?.name ?? 'their club');
+        const doWithdraw = () => {
+          if (!agreed) return;
+          const [next, wmsg] = withdrawAgreed(state, agreed.id);
+          if (next !== state) update(next, wmsg); else setToast(wmsg);
+          setAnswer(null);
+        };
+        const submit = () => {
+          const [next, msg] = negotiate(state, deal.id, { ...deal, swapId: deal.swapId || undefined });
+          if (next !== state) setState(next);
+          setToast(msg);
+          setAnswer({ id: deal.id, text: msg });
+          const still = next.market.find((p) => p.id === deal.id) ?? next.rivals?.find((p) => p.id === deal.id);
+          if (!still) setDeal(null);
+          else { const c = still.counter; if (c) setDeal({ ...deal, fee: c }); }
+        };
+        const why = offerBlock(state, t, deal.fee, deal.instalments, deal.swapId || undefined);
+        const feeLo = Math.min(Math.round(ask * 0.5), deal.fee), feeHi = Math.max(Math.round(ask * 1.3), deal.fee);
+        const wageLo = Math.max(1, Math.min(Math.round(t.wage * 0.6), deal.wage)), wageHi = Math.max(Math.round(t.wage * 1.6) + 2, deal.wage);
         return (
           <div className="modal-backdrop" onClick={() => setDeal(null)}>
-            <section className="help-modal" role="dialog" aria-label="Negotiate" onClick={(e) => e.stopPropagation()}>
+            <section className="help-modal deal-modal" role="dialog" aria-label="Negotiate" onClick={(e) => e.stopPropagation()}>
               <button className="close-button" aria-label="Close" onClick={() => setDeal(null)}><X /></button>
-              <span className="eyebrow">NEGOTIATION</span>
-              <h2>{t.name}</h2>
-              <p>
-                {t.clubId === 'market' ? 'Free agent' : state.clubs.find((c) => c.id === t.clubId)?.name}{t.listed ? ' (listed)' : ''}{t.clubId === 'market' ? '' : ` · asking ${money(ask)}`}{t.counter ? ` · they ask ${money(t.counter)}` : ''} · wants about {money(t.wage)}/wk · {t.personality}
-              </p>
-              {t.clubId === 'market' && <p className="muted small">Free agent: no transfer fee, no agent fee. Wages only.</p>}
-              {t.clubId !== 'market' && <label className="deal-field">Fee offer: <b>{money(deal.fee)}</b>
-                <input type="range" min={Math.round(ask * 0.5)} max={Math.round(ask * 1.3)} value={deal.fee} onChange={(e) => setDeal({ ...deal, fee: +e.target.value })} />
-              </label>}
-              <label className="deal-field">Weekly wage: <b>{money(deal.wage)}</b>
-                <input type="range" min={Math.max(1, Math.round(t.wage * 0.6))} max={Math.round(t.wage * 1.6) + 2} value={deal.wage} onChange={(e) => setDeal({ ...deal, wage: +e.target.value })} />
-              </label>
-              <label className="deal-field">Contract: <b>{deal.years} years</b>
-                <input type="range" min={1} max={5} value={deal.years} onChange={(e) => setDeal({ ...deal, years: +e.target.value })} />
-              </label>
-              {t.clubId !== 'market' && <><label className="deal-check">
-                <input type="checkbox" checked={deal.instalments} onChange={(e) => setDeal({ ...deal, instalments: e.target.checked })} /> Pay in instalments (40% now, rest over 6 weeks, +5% cost)
-              </label>
-              <p className="muted small">
-                Agent fee £{Math.round(agentFee(t, deal.fee) * dofDiscount(state))}k{t.clubId !== 'market' && releaseClause(t) ? ` · release clause £${releaseClause(t)}k (meet it and they must sell)` : ''}
-              </p></>}
-              {t.clubId !== 'market' && (
-                <div className="seg-row" aria-label="Sell-on clause">
-                  {[0, 10, 20, 30].map((v) => (
-                    <button key={v} className={(deal.sellOn ?? 0) === v ? 'on' : ''} onClick={() => setDeal({ ...deal, sellOn: v })}>{v ? `${v}% sell-on` : 'No sell-on'}</button>
-                  ))}
+              <div className="deal-body">
+                <div className={`win-banner ${win.deadline ? 'deadline' : win.open ? 'open' : 'closed'}`}>
+                  <b>{win.title}</b>
+                  <small>{win.open ? win.sub : free ? 'Free agents sign any time — this one joins straight away.' : `If they say yes, the deal is agreed now and completes in ${windowWeekText(state)} (${weeks} week${weeks === 1 ? '' : 's'}).`}</small>
                 </div>
-              )}
-              {t.clubId !== 'market' && <label className="deal-field">Swap a reserve (counts 80% of value)
-                <select value={deal.swapId} onChange={(e) => setDeal({ ...deal, swapId: e.target.value })}>
-                  <option value="">No swap</option>
-                  {roster.filter((p) => !p.starting).map((p) => (
-                    <option key={p.id} value={p.id}>{p.name} ({p.position} {p.rating}, {money(Math.round(p.price * 0.8))})</option>
-                  ))}
-                </select>
-              </label>}
-              <BudgetLine state={state} extraWage={deal.wage} />
-              {(() => { const why = offerBlock(state, t, deal.fee, deal.instalments); return (<div className="offer-submit">
-              {why && <p className="offer-why" role="alert">⛔ {why}</p>}
-              <button className="primary wide" disabled={!!why} onClick={() => {
-                const [next, msg] = negotiate(state, deal.id, { ...deal, swapId: deal.swapId || undefined });
-                if (next !== state) setState(next);
-                setToast(msg);
-                const still = next.market.find((p) => p.id === deal.id) ?? next.rivals?.find((p) => p.id === deal.id);
-                if (!still) setDeal(null);
-                else { const c = still.counter; if (c) setDeal({ ...deal, fee: c }); }
-              }}>{why ? `Can't submit: ${why}` : <>Submit offer <ArrowRight size={17} /></>}</button></div>); })()}
+                <span className="eyebrow">NEGOTIATION</span>
+                <h2>{t.name}</h2>
+                <p>
+                  {sellerName}{t.listed ? ' (listed)' : ''}{free ? '' : ` · asking ${money(ask)}`}{t.counter ? ` · they ask ${money(t.counter)}` : ''} · wants about {money(t.wage)}/wk · {t.personality}
+                </p>
+                {free && <p className="muted small">Free agent: no transfer fee, no agent fee. Wages only.</p>}
+                {agreed ? (
+                  <div className="agreed-strip">
+                    <span>
+                      <b>🤝 Agreed — completes {windowWeekText(state)}</b>
+                      <small>
+                        {agreed.kind === 'buy' ? 'Buying from' : 'Selling to'} {state.clubs.find((c) => c.id === agreed.clubId)?.name ?? 'the other club'} · £{agreed.fee}k{agreed.wage ? ` · ${money(agreed.wage)}/wk` : ''}{agreed.years ? ` · ${agreed.years}y` : ''}{agreed.instalments ? ' · instalments' : ''}{agreed.swapId ? ' · plus a swap' : ''}{agreed.sellOn ? ` · ${agreed.sellOn}% sell-on` : ''}.
+                      </small>
+                      <small>You can withdraw any time before then — no penalty.</small>
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    {!free && <label className="deal-field">Fee offer: <b>{money(deal.fee)}</b>
+                      <input type="range" min={feeLo} max={feeHi} value={deal.fee} onChange={(e) => setDeal({ ...deal, fee: +e.target.value })} />
+                    </label>}
+                    <label className="deal-field">Weekly wage: <b>{money(deal.wage)}</b>
+                      <input type="range" min={wageLo} max={wageHi} value={deal.wage} onChange={(e) => setDeal({ ...deal, wage: +e.target.value })} />
+                    </label>
+                    <label className="deal-field">Contract: <b>{deal.years} years</b>
+                      <input type="range" min={1} max={5} value={deal.years} onChange={(e) => setDeal({ ...deal, years: +e.target.value })} />
+                    </label>
+                    {!free && <><label className="deal-check">
+                      <input type="checkbox" checked={deal.instalments} onChange={(e) => setDeal({ ...deal, instalments: e.target.checked })} /> Pay in instalments (40% now, rest over 6 weeks, +5% cost)
+                    </label>
+                    <p className="muted small">
+                      Agent fee £{Math.round(agentFee(t, deal.fee) * dofDiscount(state))}k{clause ? ` · release clause £${clause}k (meet it and they must sell)` : ''}
+                    </p></>}
+                    {!free && (
+                      <div className="seg-row" aria-label="Sell-on clause">
+                        {[0, 10, 20, 30].map((v) => (
+                          <button key={v} className={(deal.sellOn ?? 0) === v ? 'on' : ''} onClick={() => setDeal({ ...deal, sellOn: v })}>{v ? `${v}% sell-on` : 'No sell-on'}</button>
+                        ))}
+                      </div>
+                    )}
+                    {!free && <label className="deal-field">Swap a reserve (counts 80% of value)
+                      <select value={deal.swapId} onChange={(e) => setDeal({ ...deal, swapId: e.target.value })}>
+                        <option value="">No swap</option>
+                        {roster.filter((p) => !p.starting && !p.loan).map((p) => (
+                          <option key={p.id} value={p.id}>{p.name} ({p.position} {p.rating}, {money(Math.round(p.price * 0.8))})</option>
+                        ))}
+                      </select>
+                    </label>}
+                    {(() => {
+                      const feeC = view.counter, wageC = view.wageCounter;
+                      if (!lastAnswer && !walked && feeC === undefined && wageC === undefined) return null;
+                      return (
+                        <div className="their-answer" aria-live="polite">
+                          <b>Their answer</b>
+                          {lastAnswer && <p>{lastAnswer}</p>}
+                          {walked && <p role="alert">They walked away — back in {view.lockedWeeks} week{view.lockedWeeks === 1 ? '' : 's'}{feeWalked ? `, or pay the full ${money(unlock)}` : ''}{wageLocked ? `, or match the full ${money(view.termsAsk ?? deal.wage)} a week` : ''}.</p>}
+                          {!walked && view.roundsLeft !== undefined && view.roundsLeft > 0 && <p className="muted small">{view.roundsLeft} round{view.roundsLeft === 1 ? '' : 's'} of talks left.</p>}
+                          {!walked && feeC !== undefined && <button className="secondary" onClick={() => setDeal({ ...deal, fee: feeC })}>Accept their {money(feeC)}</button>}
+                          {!walked && wageC !== undefined && <button className="secondary" onClick={() => setDeal({ ...deal, wage: wageC })}>Match his {money(wageC)}/wk ask</button>}
+                        </div>
+                      );
+                    })()}
+                    <BudgetLine state={state} extraWage={deal.wage} />
+                  </>
+                )}
+              </div>
+              <div className="deal-actions">
+                {agreed ? (
+                  <>
+                    <button className="secondary" onClick={doWithdraw}>Withdraw</button>
+                    <button className="secondary" onClick={() => setDeal(null)}>Not now</button>
+                  </>
+                ) : (
+                  <>
+                    {why && <p className="offer-why" role="alert">⛔ {why}</p>}
+                    <button className="primary" disabled={!!why || walked} onClick={submit}>{open || free ? 'Submit offer' : `Make offer · completes ${windowWeekText(state)}`}</button>
+                    <button className="secondary" onClick={() => setDeal(null)}>Not now</button>
+                  </>
+                )}
+              </div>
             </section>
           </div>
         );

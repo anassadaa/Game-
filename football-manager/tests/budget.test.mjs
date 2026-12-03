@@ -16,11 +16,13 @@ test('offerBlock explains why a bid cannot be submitted', () => {
   const s = newGame(7); const p = rival(s);
   assert.ok(windowOpen(s));
   assert.equal(offerBlock(s, p, 100), null);
-  assert.match(offerBlock({ ...s, week: 5 }, p, 100), /Window closed/);
+  assert.equal(offerBlock({ ...s, week: 5 }, p, 100), null, 'a closed window no longer blocks offers');
+  assert.match(offerBlock({ ...s, week: 5, budget: 50 }, p, 100), /^Over budget by £\d+k/, 'the budget still blocks while shut');
   assert.match(offerBlock({ ...s, match: {} }, p, 100), /match/i);
   assert.match(offerBlock({ ...s, embargo: true }, p, 100), /embargo/i);
   assert.match(offerBlock({ ...s, budget: 50 }, p, 100), /^Over budget by £\d+k/);
-  // free agents ignore the window and fees
+  assert.equal(offerBlock({ ...s, agreed: [{ id: 'a', kind: 'buy', playerId: p.id, clubId: 'x', fee: 1, season: 1, week: 1 }] }, p, 100), 'Deal already agreed');
+  // free agents ignore fees, and the window was never their problem
   const fa = s.market.find((x) => x.clubId === 'market');
   assert.equal(offerBlock({ ...s, week: 5 }, fa, 0), null);
 });

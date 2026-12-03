@@ -1,47 +1,79 @@
 import { useState } from 'react';
 import type { GameState, Player } from './game.ts';
-import { acceptBid, rejectBid } from './game.ts';
+import { acceptBid, rejectBid, windowOpen } from './game.ts';
+import { agreedOf, windowStatus, windowWeekText, withdrawAgreed } from './agreed.ts';
+import './transfers.css';
 import { BudgetLine } from './BudgetLine.tsx';
 import { offerBlock } from './budget.ts';
-import { agentMsgs, agentText, ceiling, counterBid, declineMsg, findPlayer, freeAsk, signFreeAgent } from './agents.ts';
+import { activeOffers, agentText, ceiling, counterBid, declineMsg, findPlayer, freeAsk, signFreeAgent } from './agents.ts';
 
 type Up = (s: GameState, m?: string) => void;
-/** Home-tab inbox: agent pitches, free-agent approaches and AI bids for your players. */
+/** Transfers-tab inbox: agent pitches, free-agent approaches, AI bids for your players and agreed deals. */
 export function Inbox({ state, onUpdate, onTalks }: { state: GameState; onUpdate: Up; onTalks: (p: Player, wage: number) => void }) {
   const [counter, setCounter] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState('');
   const locked = !!state.match;
-  const msgs = agentMsgs(state);
-  const bids = state.bids ?? [];
+  const weeksLeft = (m: { week: number; season: number }) => 3 - ((state.season - m.season) * 18 + state.week - m.week);
+  const { msgs, bids } = activeOffers(state);
+  const deals = agreedOf(state);
+  const win = windowStatus(state);
+  const open = windowOpen(state);
   const say = (r: [GameState, string]) => { setMsg(r[1]); onUpdate(r[0], r[1]); };
   return (
     <section className="card inbox">
-      <p className="eyebrow">INBOX · {msgs.length + bids.length}</p>
+      <p className="eyebrow">INBOX · {msgs.length + bids.length + deals.length}</p>
       <h3>Agents &amp; offers</h3>
-      {!msgs.length && !bids.length && <p className="muted small">No messages. Agents get in touch more as your reputation grows.</p>}
+      <div className={`win-banner ${win.deadline ? 'deadline' : win.open ? 'open' : 'closed'}`}>
+        <b>{win.title}</b>
+        <small>{win.sub}</small>
+      </div>
+      <p className="muted small">None of these hold up your week — ignore them and offers simply lapse.</p>
+      {!!deals.length && (
+        <div className="agreed-card">
+          <h4>🤝 Agreed deals</h4>
+          {deals.map((d) => {
+            const p = state.players.find((x) => x.id === d.playerId) ?? state.market.find((x) => x.id === d.playerId) ?? state.rivals?.find((x) => x.id === d.playerId);
+            const other = state.clubs.find((c) => c.id === d.clubId);
+            return (
+              <div key={d.id} className="agreed-row">
+                <span>
+                  <b>{d.kind === 'buy' ? 'Buying' : 'Selling'} {p?.name ?? 'a player'}</b>
+                  <small>{d.kind === 'buy' ? 'from' : 'to'} {other?.name ?? d.clubId} · £{d.fee}k · completes {windowWeekText(state)}</small>
+                </span>
+                <button className="secondary" onClick={() => say(withdrawAgreed(state, d.id))}>Withdraw</button>
+              </div>
+            );
+          })}
+          <small>Paperwork completes when the window opens. Withdraw any time — no penalty.</small>
+        </div>
+      )}
+      {!msgs.length && !bids.length && !deals.length && <p className="muted small">No messages. Agents get in touch more as your reputation grows.</p>}
       {bids.map((b) => {
         const p = state.players.find((x) => x.id === b.playerId);
         if (!p) return null;
         const buyer = state.clubs.find((c) => c.id === b.clubId)?.name ?? b.clubId;
         const v = counter[b.id] ?? String(Math.round(b.fee * 1.2));
+        const pct = Math.round((b.fee / Math.max(1, p.price)) * 100);
         return (
-          <div key={b.id} className="job-row inbox-msg">
-            <span>💰 <b>{buyer}</b> offer <b>£{b.fee}k</b> for {p.name}<br /><small>{p.position} {p.rating} · value £{p.price}k</small></span>
-            <span className="staff-btns">
-              <button className="secondary" disabled={locked} onClick={() => say(acceptBid(state, b.id))}>Accept</button>
-              <button className="ghost" disabled={locked} onClick={() => { setMsg('Bid rejected.'); onUpdate(rejectBid(state, b.id), 'Bid rejected.'); }}>Reject</button>
-              <input className="counter-input" inputMode="numeric" aria-label={`Counter fee for ${p.name}`} value={v} onChange={(e) => setCounter({ ...counter, [b.id]: e.target.value.replace(/\D/g, '') })} />
+          <div key={b.id} className="bid-stack">
+            <p className="bid-head">💰 <b>{buyer}</b> offer <b>£{b.fee}k</b> for {p.name} <small>{p.position} · {p.rating} OVR · value £{p.price}k</small></p>
+            <p className="bid-hint">Worth £{p.price}k · they offer {pct}%{!open ? ` · agreeing now completes the sale in ${windowWeekText(state)}` : ''}</p>
+            <div className="bid-actions">
+              <button className="secondary" disabled={locked} onClick={() => say(acceptBid(state, b.id))}>{open ? 'Accept' : `Agree sale · completes ${windowWeekText(state)}`}</button>
               <button className="ghost" disabled={locked || !+v} onClick={() => say(counterBid(state, b.id, +v))}>Counter</button>
-            </span>
+              <button className="ghost" disabled={locked} onClick={() => { setMsg('Bid rejected.'); onUpdate(rejectBid(state, b.id), 'Bid rejected.'); }}>Reject</button>
+            </div>
+            <input className="counter-input" inputMode="numeric" aria-label={`Counter fee for ${p.name} in £k`} value={v} onChange={(e) => setCounter({ ...counter, [b.id]: e.target.value.replace(/\D/g, '') })} />
           </div>
         );
       })}
       {msgs.map((m) => {
         const p = findPlayer(state, m.playerId);
         if (!p) return null;
+        const left = weeksLeft(m);
         return (
           <div key={m.id} className="job-row inbox-msg">
-            <span>{m.kind === 'agent' ? '📞' : '✉️'} {agentText(state, m)}<br /><small>{p.position} {p.rating} · age {p.age}{m.kind === 'free' ? ' · no transfer fee' : ''}</small></span>
+            <span>{m.kind === 'agent' ? '📞' : '✉️'} {agentText(state, m)}<br /><small>{p.position} {p.rating} · age {p.age}{m.kind === 'free' ? ' · no transfer fee' : ''} · {left > 0 ? `expires in ${left} week${left === 1 ? '' : 's'}` : 'expires this week'}</small></span>
             <span className="staff-btns">
               <button className="secondary" disabled={locked} onClick={() => m.kind === 'agent' ? onTalks(p, m.wage) : say(signFreeAgent(state, p.id, { wage: m.wage, years: 2, bonus: 0 }))}>{m.kind === 'agent' ? 'Open talks' : 'Sign'}</button>
               <button className="ghost" disabled={locked} onClick={() => onUpdate(declineMsg(state, m.id), 'Declined.')}>Decline</button>
@@ -49,7 +81,7 @@ export function Inbox({ state, onUpdate, onTalks }: { state: GameState; onUpdate
           </div>
         );
       })}
-      {msg && !open && <p className="small job-result">{msg}</p>}
+      {msg && <p className="small job-result" role="status">{msg}</p>}
     </section>
   );
 }

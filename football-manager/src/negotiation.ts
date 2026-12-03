@@ -110,3 +110,33 @@ export function nextRound(d: Deal | undefined, rounds: number, insult = false) {
   const cap = Math.max(1, rounds - Math.max(0, insults - 1)); // the first insult is forgiven, later ones cost patience
   return { used, insults, out: used >= cap, left: Math.max(0, cap - used) };
 }
+
+/** A session whose lock-out has expired: the lock lifts and patience resets, but the standing counter (which never rises) survives. */
+export function unlockStale(s: GameState, key: string): Deal | undefined {
+  const d = dealOf(s, key);
+  if (!d?.lockUntil || d.lockUntil > nowWeek(s)) return d;
+  return { rounds: 0, counter: d.counter, feeAgreed: d.feeAgreed }; // pure: callers persist the reset if talks actually resume
+}
+
+/** Weekly housekeeping: drop negotiation sessions that can never be used again, so s.deals cannot grow without end. */
+export function pruneDeals(s: GameState) {
+  const all = s.deals;
+  if (!all) return;
+  const now = nowWeek(s), keep: Record<string, Deal> = {};
+  for (const [key, d] of Object.entries(all)) {
+    if (!d) continue;
+    const [kind, id = ''] = key.split(':');
+    if (kind === 'buy' || kind === 'terms') {
+      if (!(s.rivals ?? []).some((p) => p.id === id)) continue; // target retired, released or already signed
+    } else if (kind === 'sell') {
+      if (!(s.bids ?? []).some((x) => x.id === id)) continue; // that bid is gone
+    } else if (kind === 'loan') {
+      if (!s.market.some((p) => p.id === id)) continue; // loan talks only ever target free agents
+    }
+    // An expired lock-out lifts and patience resets, but the standing counter — which never rises — must survive.
+    keep[key] = d.lockUntil !== undefined && d.lockUntil <= now
+      ? { rounds: 0, counter: d.counter, feeAgreed: d.feeAgreed }
+      : d;
+  }
+  s.deals = keep;
+}

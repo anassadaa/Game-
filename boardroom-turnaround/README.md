@@ -10,4 +10,4 @@ Open http://localhost:8000/ in a browser. No package installation or backend is 
 
 The JavaScript engine tracks cash, receivables, debt, operating profit, morale, quality and trust. The scenario contains three business segments, 12 market conditions, nine strategic actions, price and collection policies, and three endings. Seeds make events reproducible. Saves are local to the browser. Simplified fictional accounting omits taxes and depreciation. No payment or login.
 
-Production deployment uses only index.html, engine.js and ui.js.
+Production uses index.html, engine.js, ui.js, and three optional nonbinding interest-confirmation pages. Web Analytics may count anonymous page visits; no individual identity is collected by the game.
